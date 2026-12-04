@@ -45,6 +45,18 @@ export function pesoNaDivida(p: LinhaDaConta): number {
 }
 
 /**
+ * O que a vista "Por pagar" da conta corrente mostra: as linhas que pesam na
+ * dívida (o mesmo pesoNaDivida do cartão) e as anomalias — uma renda sem data
+ * não soma, mas nunca se esconde. Os adiantamentos são crédito, não dívida.
+ */
+export function ficaEmPorPagar(p: LinhaDaConta): boolean {
+  if (p.tipo === 'adiantamento') return false
+  if (p.semDataDePagamento) return true
+  // Meio cêntimo de folga: resíduos de vírgula flutuante não são dívida.
+  return pesoNaDivida(p) >= 0.005
+}
+
+/**
  * O número do cartão. Positivo = deve; negativo = tem crédito a favor.
  * Não arredonda, tal como a conta que substitui, para os valores de quem não
  * tem linhas sem data ficarem exatamente iguais ao que eram.

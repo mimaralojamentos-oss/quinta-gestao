@@ -17,7 +17,7 @@ import { consumeAdvances, releaseAdvance, describeAdvanceTarget, buildAppliedAdv
 import { planearReversaoPagamento, reverterPagamento, textoConfirmacao } from '@/lib/paymentReversal'
 import { getDebtRemaining } from '@/lib/debts'
 import { getMonthlyRentStatus, rendaMensalDoInquilino, ehRenda, ehRendaSemData, validarRendaComData } from '@/lib/rentShortfall'
-import { totalEmDivida } from '@/lib/tenantDebt'
+import { totalEmDivida, ficaEmPorPagar } from '@/lib/tenantDebt'
 import { getDepositShortfall } from '@/lib/depositShortfall'
 
 interface Props {
@@ -130,6 +130,8 @@ export default function TenantModal({ tenant, onClose, onSaved, initialTab }: Pr
   const [payments, setPayments] = useState<PaymentRow[]>([])
   const [leases, setLeases] = useState<any[]>([])
   const [loadingPayments, setLoadingPayments] = useState(false)
+  // Só apresentação: dura enquanto o modal está aberto.
+  const [filtroConta, setFiltroConta] = useState<'todos' | 'por_pagar'>('todos')
   const [showPaymentForm, setShowPaymentForm] = useState(false)
   const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null)
   const [paymentForm, setPaymentForm] = useState({
@@ -865,6 +867,12 @@ export default function TenantModal({ tenant, onClose, onSaved, initialTab }: Pr
   // crédito por usar. Uma conta só (lib/tenantDebt.ts): uma renda gravada sem
   // data de pagamento não soma por cima do mês em falta que ela própria gera.
   const totalDebt = totalEmDivida(payments)
+
+  // As linhas que se desenham, conforme o interruptor. Os cartões e as
+  // impressões continuam a usar `payments` inteiro.
+  const linhasDaLista = payments.filter(p => !p.absorbedIntoShortfall)
+  const linhasPorPagar = linhasDaLista.filter(ficaEmPorPagar)
+  const linhasVisiveis = filtroConta === 'por_pagar' ? linhasPorPagar : linhasDaLista
 
   // A renda mensal que o inquilino paga (contratos ativos) — só leitura.
   const renda = rendaMensalDoInquilino(leases, formatCurrency)
@@ -1745,13 +1753,31 @@ export default function TenantModal({ tenant, onClose, onSaved, initialTab }: Pr
                   </div>
                 </div>
               )}
+              {!loadingPayments && payments.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap mb-2">
+                  {([
+                    { key: 'todos', label: 'Todos' },
+                    { key: 'por_pagar', label: `Por pagar (${linhasPorPagar.length})` },
+                  ] as const).map(f => (
+                    <button key={f.key} type="button" onClick={() => setFiltroConta(f.key)}
+                      aria-pressed={filtroConta === f.key}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+                        filtroConta === f.key ? 'bg-emerald-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                      }`}>
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               {loadingPayments ? (
                 <div className="flex justify-center py-8"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-emerald-600" /></div>
               ) : payments.length === 0 ? (
                 <p className="text-center text-gray-400 text-sm py-8">Sem registos de pagamentos</p>
+              ) : linhasVisiveis.length === 0 && filtroConta === 'por_pagar' ? (
+                <p className="text-center text-emerald-600 text-sm font-medium py-8">✓ Nada por pagar</p>
               ) : (
                 <div className="space-y-2">
-                  {payments.filter(p => !p.absorbedIntoShortfall).map((p, i) => {
+                  {linhasVisiveis.map((p, i) => {
                     const isLiquidada = p.isManualDebt && p.payment_date === 'liquidada'
                     const isPago = !p.isManualDebt && ((!!p.payment_date && p.payment_date !== 'liquidada') || !!p.isAdvanceOnly)
                     // Crédito disponível para cobrir esta renda, ou esta cobrança de eletricidade/água, em falta
