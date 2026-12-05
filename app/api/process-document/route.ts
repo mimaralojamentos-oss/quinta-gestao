@@ -11,6 +11,10 @@ import { createExpense } from '@/lib/createExpense'
 import { extractWaterInvoice, importWaterInvoiceReading, waterInvoiceMediaBlock, type WaterReadingImportResult } from '@/lib/waterInvoiceExtraction'
 import { extrairLinhasDaFatura, type ResultadoExtracao } from '@/lib/purchaseItemsExtraction'
 import { buildAliasMap, resolveSupplier } from '@/lib/suppliers'
+import { AI_MODEL, textoDaResposta } from '@/lib/aiModel'
+import { camposDeLeitura, extracaoVazia, motivoDaFalha } from '@/lib/ocrFalha'
+import { INSTRUCAO_SO_JSON, PROMPT_FATURA_EDP, ehNotaCredito } from '@/lib/ocrPrompts'
+import { encontrarQuadro } from '@/lib/meterMatch'
 
 export async function POST(request: Request) {
   const auth = await requireRole(['admin', 'coadmin', 'electrician'])
@@ -69,6 +73,9 @@ export async function POST(request: Request) {
 
     // OCR com Claude AI
     let extracted: any = {}
+    // Preenchido quando a leitura automática falha: vai na resposta (aviso no
+    // ecrã) e marca o documento como "por reprocessar" (lib/ocrFalha.ts).
+    let ocrAviso: string | null = null
     const isPdf = file.type === 'application/pdf'
     const isImage = file.type.startsWith('image/')
     const isAutomatic = tipo === 'automatico'
@@ -78,7 +85,7 @@ export async function POST(request: Request) {
         const base64 = buffer.toString('base64')
         const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! })
 
-        const jsonOnlyInstruction = 'Responde APENAS com um objeto JSON válido. Não incluas markdown, não incluas ```json, não incluas nenhum texto antes ou depois do JSON.\n\n'
+        const jsonOnlyInstruction = INSTRUCAO_SO_JSON
 
         const promptAuto = jsonOnlyInstruction + `Analisa este documento e extrai os dados em JSON (sem markdown, só JSON puro).
 Primeiro identifica o tipo de documento e depois extrai os campos correspondentes.
@@ -110,31 +117,7 @@ Se for o caso (b), usa doc_type "receita" e mete "is_venda_energia": true.
   "edp_kwh_consumed": número de kWh consumidos se for fatura de luz (null caso contrário)
 }`
 
-        const promptEdp = jsonOnlyInstruction + `Extrai os seguintes dados desta fatura EDP em JSON (sem markdown, só JSON puro).
-
-IMPORTANTE sobre o valor ("amount"):
-- Muitas faturas EDP são do plano "Conta Certa" (prestações mensais fixas). Nessas, o destaque "Quanto tenho a pagar?" mostra 0 € porque o débito direto já foi cobrado, e existe uma linha "Valor já pago" negativa. NÃO uses esses valores.
-- Nesse caso, o valor correto é o total da fatura, que aparece na secção "Prestações" como "Valor: X €" e corresponde à mensalidade com IVA incluído (ex: mensalidade 530,90 € + IVA 122,10 € = 653,00 €).
-- Regra geral: "amount" é sempre o valor total da fatura com IVA, positivo, mesmo que já tenha sido pago.
-
-{
-  "doc_number": "número da fatura",
-  "supplier_name": "nome do fornecedor",
-  "supplier_nif": "NIF do fornecedor (só números)",
-  "buyer_name": "nome do comprador",
-  "buyer_nif": "NIF do comprador (só números)",
-  "amount": valor total da fatura com IVA (número positivo sem símbolo),
-  "doc_date": "data de emissão no formato YYYY-MM-DD",
-  "items_summary": "resumo em português, máximo 200 caracteres",
-  "category": "edp",
-  "edp_contract_number": "código de contrato EDP (ex: 160807307528), null se não existir",
-  "edp_cpe": "CPE tal como aparece no documento, ex: PT0002000003480097WQ (pode vir com espaços)",
-  "edp_meter_number": "número do contador",
-  "edp_reading_value": valor numérico da leitura actual do contador (null se a fatura não tiver leitura, como nas de prestação),
-  "edp_reading_date": "data da leitura no formato YYYY-MM-DD (null se não existir)",
-  "edp_kwh_consumed": número total de kWh consumidos faturados (null se não existir),
-  "edp_is_prestacao": true se for fatura de prestação/mensalidade do plano Conta Certa, false caso contrário
-}`
+        const promptEdp = jsonOnlyInstruction + PROMPT_FATURA_EDP
 
         const promptNormal = jsonOnlyInstruction + `Extrai os seguintes dados deste documento em JSON (sem markdown, só JSON puro):
 {
@@ -159,8 +142,10 @@ IMPORTANTE sobre o valor ("amount"):
         const prompt = isAutomatic ? promptAuto : (tipo === 'fatura_luz' ? promptEdp : tipo === 'transferencia_interna' ? promptTransferenciaInterna : promptNormal)
 
         const response = await anthropic.messages.create({
-          model: 'claude-sonnet-4-5',
-          max_tokens: 1000,
+          model: AI_MODEL,
+          // Folga para o raciocínio do modelo: com 1000 a resposta podia
+          // ficar cortada a meio do JSON.
+          max_tokens: 4000,
           messages: [{
             role: 'user',
             content: [
@@ -176,13 +161,18 @@ IMPORTANTE sobre o valor ("amount"):
           }]
         })
 
-        const text = response.content[0].type === 'text' ? response.content[0].text : ''
+        const text = textoDaResposta(response)
         const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
 
         try {
           extracted = JSON.parse(clean)
         } catch {
-          throw new Error(`Resposta da IA não é JSON válido: ${clean.slice(0, 300)}`)
+          throw new Error(`Resposta da IA não é JSON válido (${response.stop_reason}): ${clean.slice(0, 150)}`)
+        }
+
+        // JSON válido mas sem nada lá dentro é tão falha como um erro.
+        if (extracaoVazia(extracted)) {
+          throw new Error('a IA não encontrou número, data, valor nem fornecedor no documento')
         }
 
         // Se for automático, usar o tipo detetado pela IA
@@ -212,11 +202,17 @@ IMPORTANTE sobre o valor ("amount"):
       } catch (e) {
         console.error('OCR falhou:', e)
         extracted = {}
+        ocrAviso = motivoDaFalha(e)
         if (isAutomatic) tipo = 'fatura'
       }
     } else {
       if (isAutomatic) tipo = 'fatura'
     }
+
+    // Nota de crédito da luz: valor negativo, sem leitura no quadro e sem
+    // despesa. A fatura que ela anula tem de ser tratada à mão (ver ciclo 00031).
+    const notaCredito = tipo === 'fatura_luz' && ehNotaCredito(extracted)
+    if (notaCredito && extracted.amount != null) extracted.amount = -Math.abs(Number(extracted.amount))
 
     // Tal como a fatura de luz fica sempre em 'edp' (promptEdp), a de água
     // fica sempre em 'agua' — não depende de a IA acertar na categoria.
@@ -249,10 +245,9 @@ IMPORTANTE sobre o valor ("amount"):
       amount: extracted.amount ?? null,
       doc_date: extracted.doc_date ?? null,
       doc_number: extracted.doc_number ?? null,
-      items_summary: extracted.items_summary ?? null,
       category: extracted.category ?? 'outros',
       owner: ownerName,
-      ocr_done: (isPdf || isImage),
+      ...camposDeLeitura(ocrAviso, extracted.items_summary, isPdf || isImage),
       status: 'ativo',
     }).select().single()
 
@@ -267,48 +262,15 @@ IMPORTANTE sobre o valor ("amount"):
     //  - As faturas de prestação (Conta Certa) NÃO trazem leitura de contador.
     //    Nesses casos usamos a data do documento e deixamos a leitura vazia,
     //    para que a fatura fique na mesma associada ao quadro.
-    const normalizeCode = (v: any) => String(v ?? '').replace(/[\s.\-]/g, '').toUpperCase()
-
     let meterReadingCreated = false
     let meterMatchReason: string | null = null
     let meterReadingSkipped: string | null = null
 
-    if (tipo === 'fatura_luz') {
-      let meter: any = null
+    if (tipo === 'fatura_luz' && !notaCredito) {
       const { data: allMeters } = await supabase.from('meters').select('id, name, contract_number, cpe')
-      const meters = allMeters ?? []
-
-      // 1. Nº de contrato EDP (comparação normalizada)
-      if (extracted.edp_contract_number) {
-        const target = normalizeCode(extracted.edp_contract_number)
-        meter = meters.find((m: any) => m.contract_number && normalizeCode(m.contract_number) === target) ?? null
-        if (meter) meterMatchReason = 'contrato'
-      }
-
-      // 2. CPE (comparação normalizada — resolve o caso dos espaços)
-      if (!meter && extracted.edp_cpe) {
-        const target = normalizeCode(extracted.edp_cpe)
-        meter = meters.find((m: any) => m.cpe && normalizeCode(m.cpe) === target) ?? null
-        if (meter) meterMatchReason = 'CPE'
-      }
-
-      // 3. Nome do quadro no nome do ficheiro (ex: "EDP 9005" → "Quadro 9005 - painéis")
-      if (!meter) {
-        const fileNorm = file.name.toLowerCase().replace(/\s+/g, '')
-        for (const m of meters) {
-          const nameNorm = m.name.toLowerCase().replace(/^quadro/, '').replace(/\s+/g, '')
-          if (nameNorm && fileNorm.includes(nameNorm)) { meter = m; meterMatchReason = 'nome do ficheiro'; break }
-        }
-      }
-
-      // 4. Só o número do quadro no nome do ficheiro (ex: "9005")
-      if (!meter) {
-        const fileNorm = file.name.toLowerCase().replace(/\s+/g, '')
-        for (const m of meters) {
-          const num = m.name.match(/\d{3,}/)?.[0]
-          if (num && new RegExp(`edp.{0,3}${num}`).test(fileNorm)) { meter = m; meterMatchReason = 'número do quadro'; break }
-        }
-      }
+      const encontrado = encontrarQuadro(allMeters ?? [], extracted, file.name)
+      const meter: any = encontrado?.meter ?? null
+      meterMatchReason = encontrado?.motivo ?? null
 
       if (meter) {
         // Faturas de prestação não têm leitura: usamos a data do documento.
@@ -329,17 +291,26 @@ IMPORTANTE sobre o valor ("amount"):
           }
 
           if (!jaExiste && !meterReadingSkipped) {
-            await supabase.from('meter_readings').insert({
+            // reading_value é NOT NULL na base: antes ia null nas faturas de
+            // prestação, a inserção falhava em silêncio e o ecrã dizia
+            // "Leitura criada". 0 = sem leitura (o mesmo que "Importar
+            // existentes" grava e que recusaPorRegressao trata como tal).
+            const { error: readingError } = await supabase.from('meter_readings').insert({
               meter_id: meter.id,
               reading_date: readingDate,
-              reading_value: extracted.edp_reading_value ?? null,
+              reading_value: extracted.edp_reading_value ?? 0,
               invoice_amount: extracted.amount ?? null,
               invoice_number: extracted.doc_number ?? null,
               notes: extracted.edp_reading_date
                 ? `Importado automaticamente do documento ${file.name}`
                 : `Fatura de prestação (sem leitura) — ${file.name}`,
             })
-            meterReadingCreated = true
+            if (readingError) {
+              console.error('Leitura do quadro não criada:', readingError)
+              meterReadingSkipped = `Leitura não criada no quadro ${meter.name}: ${readingError.message}`
+            } else {
+              meterReadingCreated = true
+            }
           }
         }
       }
@@ -400,7 +371,7 @@ IMPORTANTE sobre o valor ("amount"):
     // resposta e aparece no resultado do upload.
     let expenseError: string | null = null
 
-    if (!skipExpense && isFatura && doc && extracted.amount && extracted.doc_date) {
+    if (!skipExpense && isFatura && !notaCredito && doc && extracted.amount && extracted.doc_date) {
       const paymentMethod = detectPaymentMethod(file.name)
 
       // "Órfã" = ainda não ligada a nenhum documento via documents.expense_id
@@ -463,7 +434,8 @@ IMPORTANTE sobre o valor ("amount"):
     // O ficheiro já está em memória, por isso não há nada a descarregar.
     // A gravação é a substituição em bloco, logo isto nunca duplica linhas.
     let purchaseItems: ResultadoExtracao | null = null
-    if (tipo === 'fatura' && doc && (isPdf || isImage)) {
+    // Sem leitura (ocrAviso) a extração de linhas falharia pela mesma razão.
+    if (tipo === 'fatura' && doc && (isPdf || isImage) && !ocrAviso) {
       try {
         const { data: aliases } = await supabase.from('supplier_aliases').select('*')
         const supplierName = extracted.supplier_name
@@ -493,7 +465,7 @@ IMPORTANTE sobre o valor ("amount"):
       }
     }
 
-    return NextResponse.json({ success: true, document: doc, autoExpense, expenseError, autoIncome, duplicate: false, expenseId, meterReadingCreated, meterReadingSkipped, meterMatchReason, waterReading, purchaseItems, cashMovementCreated, detectedTipo: tipo })
+    return NextResponse.json({ success: true, document: doc, autoExpense, expenseError, autoIncome, duplicate: false, expenseId, meterReadingCreated, meterReadingSkipped, meterMatchReason, waterReading, purchaseItems, cashMovementCreated, detectedTipo: tipo, ocrFalhou: ocrAviso !== null, ocrAviso, notaCredito: notaCredito ? { anula: extracted.edp_fatura_retificada ?? null } : null })
 
   } catch (e: any) {
     console.error(e)

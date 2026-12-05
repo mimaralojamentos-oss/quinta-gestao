@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { requireRole } from '@/lib/require-role'
 import { EMAIL_CONTEXT_LABELS, type EmailContextData } from '@/lib/emailConfig'
 import { formatCurrency } from '@/lib/utils'
+import { AI_MODEL, textoDaResposta } from '@/lib/aiModel'
 
 // Redige o corpo e o assunto de um e-mail a partir do contexto da área
 // onde foi pedido (renda em atraso, eletricidade, dívida, etc.).
@@ -89,12 +90,12 @@ Responde APENAS com um objeto JSON válido, sem markdown e sem \`\`\`:
 
     const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! })
     const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-5',
-      max_tokens: 1000,
+      model: AI_MODEL,
+      max_tokens: 2000,
       messages: [{ role: 'user', content: prompt }],
     })
 
-    const text = response.content[0].type === 'text' ? response.content[0].text : ''
+    const text = textoDaResposta(response)
     const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
 
     let parsed: any

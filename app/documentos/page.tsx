@@ -17,6 +17,7 @@ import SelectedFilesList from '@/components/SelectedFilesList'
 import ManualDocumentModal from '@/components/ManualDocumentModal'
 import SortIcon from '@/components/SortIcon'
 import { useSort } from '@/lib/useSort'
+import { estaPorReprocessar } from '@/lib/ocrFalha'
 
 interface Document {
   id: string
@@ -112,6 +113,10 @@ interface UploadResult {
   waterReading?: { status: 'created' | 'duplicate' | 'no_meter' | 'no_date' | 'regressao' | 'error'; meterName?: string; matchReason?: string; error?: string } | null
   /** Faturas da luz: a leitura não foi criada por ser menor do que a anterior. */
   meterReadingSkipped?: string | null
+  /** A leitura automática (OCR) falhou: o documento ficou guardado sem dados, marcado por reprocessar. */
+  ocrAviso?: string | null
+  /** Nota de crédito da luz: não criou leitura nem despesa. */
+  notaCredito?: { anula: string | null } | null
 }
 
 type SortField = 'tipo' | 'nome' | 'associado' | 'data' | 'valor' | 'despesa' | 'banco' | 'carregado' | null
@@ -437,7 +442,7 @@ async function handleSaveEdit() {
     if (data.error) {
       setUploadResults(prev => prev.map((r, i) => i === index ? { ...r, status: 'error', error: data.error } : r))
     } else {
-      setUploadResults(prev => prev.map((r, i) => i === index ? { ...r, status: 'success', autoExpense: data.autoExpense, expenseError: data.expenseError, cashMovementCreated: data.cashMovementCreated, detectedTipo: data.detectedTipo, waterReading: data.waterReading, meterReadingSkipped: data.meterReadingSkipped } : r))
+      setUploadResults(prev => prev.map((r, i) => i === index ? { ...r, status: 'success', autoExpense: data.autoExpense, expenseError: data.expenseError, cashMovementCreated: data.cashMovementCreated, detectedTipo: data.detectedTipo, waterReading: data.waterReading, meterReadingSkipped: data.meterReadingSkipped, ocrAviso: data.ocrFalhou ? data.ocrAviso : null, notaCredito: data.notaCredito } : r))
       await logAccess({ action: 'criar', page: '/documentos', details: `Carregou documento "${file.name}"` })
     }
     return 'done'
@@ -858,7 +863,7 @@ async function handleSaveEdit() {
                         <FileText className="w-4 h-4 text-gray-400 flex-shrink-0" />
                         <div>
                           <span className="text-sm text-gray-700 truncate max-w-xs block">{doc._nome}</span>
-                          {doc._descricao && <span className="text-xs text-gray-400 truncate max-w-xs block">{doc._descricao}</span>}
+                          {doc._descricao && <span className={`text-xs truncate max-w-xs block ${doc._doc && estaPorReprocessar(doc._doc) ? 'text-red-600 font-medium' : 'text-gray-400'}`}>{doc._descricao}</span>}
                         </div>
                       </div>
                     </td>
@@ -1145,7 +1150,13 @@ async function handleSaveEdit() {
                     {r.status === 'pending' && <div className="w-4 h-4 rounded-full border-2 border-gray-300 flex-shrink-0" />}
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-gray-800 truncate">{r.fileName}</p>
-                      {r.status === 'success' && r.detectedTipo && uploadTipo === 'automatico' && (
+                      {r.status === 'success' && r.notaCredito && (
+                        <p className="text-xs text-amber-600">⚠ Nota de crédito (anula {r.notaCredito.anula ?? 'fatura não identificada'}): sem leitura no quadro nem despesa. Trata a fatura anulada à mão.</p>
+                      )}
+                      {r.status === 'success' && r.ocrAviso && (
+                        <p className="text-xs text-red-600 font-medium">⚠ Leitura automática falhou: {r.ocrAviso}. O documento ficou guardado sem dados e marcado &quot;por reprocessar&quot;.</p>
+                      )}
+                      {r.status === 'success' && r.detectedTipo && uploadTipo === 'automatico' && !r.ocrAviso && (
                         <p className="text-xs text-blue-600">🤖 Detetado: {tipoLabels[r.detectedTipo] ?? r.detectedTipo}</p>
                       )}
                       {r.status === 'success' && r.autoExpense && <p className="text-xs text-emerald-600">✓ Despesa criada automaticamente</p>}

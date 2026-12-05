@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { requireRole } from '@/lib/require-role'
 import { checkFileSize } from '@/lib/fileUpload'
+import { AI_MODEL, textoDaResposta } from '@/lib/aiModel'
 
 export async function POST(request: Request) {
   const auth = await requireRole(['admin', 'coadmin'])
@@ -40,8 +41,8 @@ Regras:
 - Responde APENAS com o JSON, sem texto antes ou depois`
 
     const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-5',
-      max_tokens: 500,
+      model: AI_MODEL,
+      max_tokens: 2000,
       messages: [{
         role: 'user',
         content: [
@@ -54,7 +55,7 @@ Regras:
       }]
     })
 
-    const text = response.content[0].type === 'text' ? response.content[0].text : ''
+    const text = textoDaResposta(response)
     const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
 
     let extracted: any = {}

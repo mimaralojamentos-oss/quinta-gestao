@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { requireRole } from '@/lib/require-role'
+import { AI_MODEL, textoDaResposta } from '@/lib/aiModel'
 
 // Revisão ortográfica e gramatical em português europeu.
 // Devolve o texto corrigido e a lista de alterações, para o utilizador
@@ -53,12 +54,12 @@ Se não houver nada a corrigir, devolve o texto igual, "changes" vazio e "hasErr
 
     const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! })
     const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-5',
+      model: AI_MODEL,
       max_tokens: 2000,
       messages: [{ role: 'user', content: prompt }],
     })
 
-    const text = response.content[0].type === 'text' ? response.content[0].text : ''
+    const text = textoDaResposta(response)
     const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
 
     let parsed: any

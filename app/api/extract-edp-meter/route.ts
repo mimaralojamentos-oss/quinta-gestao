@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { requireRole } from '@/lib/require-role'
 import { createClient } from '@supabase/supabase-js'
 import { checkFileSize } from '@/lib/fileUpload'
+import { AI_MODEL, textoDaResposta } from '@/lib/aiModel'
 
 // Extrai os dados de identificação de um quadro elétrico a partir de uma
 // fatura EDP, para preencher automaticamente o formulário "Novo Quadro".
@@ -45,8 +46,8 @@ Regras:
 - Responde APENAS com o JSON.`
 
     const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-5',
-      max_tokens: 600,
+      model: AI_MODEL,
+      max_tokens: 2000,
       messages: [{
         role: 'user',
         content: [
@@ -56,7 +57,7 @@ Regras:
       }],
     })
 
-    const text = response.content[0].type === 'text' ? response.content[0].text : ''
+    const text = textoDaResposta(response)
     const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
 
     let extracted: any = {}

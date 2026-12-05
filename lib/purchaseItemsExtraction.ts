@@ -1,5 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import { carregarRegras, filtrarLinhasExcluidas, motivoExclusaoDocumento } from '@/lib/purchaseExclusions'
+import { AI_MODEL, textoDaResposta } from '@/lib/aiModel'
 
 /**
  * Linhas de compra das faturas: leitura por IA e gravação.
@@ -90,12 +91,12 @@ export async function extractPurchaseLines(
   mediaBlock: any,
 ): Promise<PurchaseLineRaw[] | null> {
   const response = await anthropic.messages.create({
-    model: 'claude-sonnet-4-5',
+    model: AI_MODEL,
     max_tokens: 8000,
     messages: [{ role: 'user', content: [mediaBlock, { type: 'text', text: PROMPT }] as any }],
   })
 
-  const text = response.content[0]?.type === 'text' ? response.content[0].text : ''
+  const text = textoDaResposta(response)
   const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
   const jsonMatch = clean.match(/\{[\s\S]*\}/)
 

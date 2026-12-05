@@ -1,6 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk'
 import { waterMeterReadingExists } from './waterMeterReadings'
 import { recusaPorRegressao } from './readingValidation'
+import { AI_MODEL, textoDaResposta } from '@/lib/aiModel'
 
 // Lógica partilhada das faturas de água: extração por IA, correspondência com
 // o contador geral e criação da leitura. Usada por /api/extract-water-meter
@@ -90,18 +91,18 @@ const digits = (v: any): string | null => (v == null ? null : String(v).replace(
 export async function extractWaterInvoice(anthropic: Anthropic, mediaBlock: ReturnType<typeof waterInvoiceMediaBlock>): Promise<WaterInvoiceData | null> {
   const [response, estimatedResponse] = await Promise.all([
     anthropic.messages.create({
-      model: 'claude-sonnet-4-5',
-      max_tokens: 800,
+      model: AI_MODEL,
+      max_tokens: 2000,
       messages: [{ role: 'user', content: [mediaBlock, { type: 'text', text: MAIN_PROMPT }] as any }],
     }),
     anthropic.messages.create({
-      model: 'claude-sonnet-4-5',
-      max_tokens: 10,
+      model: AI_MODEL,
+      max_tokens: 200,
       messages: [{ role: 'user', content: [mediaBlock, { type: 'text', text: ESTIMATED_PROMPT }] as any }],
     }),
   ])
 
-  const text = response.content[0]?.type === 'text' ? response.content[0].text : ''
+  const text = textoDaResposta(response)
   // A IA por vezes escreve uma frase antes/depois do JSON apesar da
   // instrução — isola o primeiro bloco { ... } do texto.
   const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
@@ -114,7 +115,7 @@ export async function extractWaterInvoice(anthropic: Anthropic, mediaBlock: Retu
     return null
   }
 
-  const estimatedText = (estimatedResponse.content[0]?.type === 'text' ? estimatedResponse.content[0].text : '').toLowerCase()
+  const estimatedText = textoDaResposta(estimatedResponse).toLowerCase()
   const readingEstimated = /estim|true/.test(estimatedText) ? true
     : /real|efetiv|false/.test(estimatedText) ? false
     : null

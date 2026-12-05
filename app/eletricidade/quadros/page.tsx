@@ -335,7 +335,10 @@ export default function QuadrosPage() {
         } else if (data.error) {
           setImportResults(prev => prev.map((r, idx) => idx === i ? { ...r, status: 'error', error: data.error } : r))
         } else {
-          const meterName = data.meterReadingCreated ? 'Leitura criada' : 'Sem quadro correspondente'
+          const meterName = data.ocrFalhou
+            ? `⚠ Leitura automática falhou (${data.ocrAviso}); documento guardado por reprocessar`
+            : data.notaCredito ? `Nota de crédito (anula ${data.notaCredito.anula ?? '?'}): sem leitura nem despesa; trata a fatura anulada à mão`
+            : data.meterReadingCreated ? 'Leitura criada' : 'Sem quadro correspondente'
           setImportResults(prev => prev.map((r, idx) => idx === i ? { ...r, status: 'success', meterName } : r))
         }
       } catch (e: any) {
@@ -357,7 +360,8 @@ export default function QuadrosPage() {
     const results: UploadResult[] = []
 
     async function ensureExpense(doc: any) {
-      if (!doc.amount || !doc.doc_date || doc.expense_id) return
+      // amount <= 0: nota de crédito — nunca cria despesa (ciclo 00031).
+      if (!doc.amount || doc.amount <= 0 || !doc.doc_date || doc.expense_id) return
       // Corre num ciclo de importação em lote — sem aviso de duplicado aqui,
       // pelo mesmo motivo do Copiar Despesas (uma fila de popups por fatura
       // seria péssima experiência); o "ensureExpense" já só corre quando o
@@ -393,6 +397,11 @@ export default function QuadrosPage() {
     }
 
     for (const doc of docs) {
+      // Nota de crédito (valor negativo ou número "NC..."): anula outra fatura,
+      // não é consumo. Sem isto criava uma leitura e uma despesa negativas.
+      if ((doc.amount ?? 0) < 0 || /^NC/i.test(String(doc.doc_number ?? '').trim())) {
+        results.push({ fileName: doc.original_name ?? doc.file_path, status: 'error', error: 'Nota de crédito: não cria leitura nem despesa' }); continue
+      }
       if (!doc.doc_date) { results.push({ fileName: doc.original_name ?? doc.file_path, status: 'error', error: 'Sem data' }); continue }
       const matchedMeter = matchMeter(doc)
       if (!matchedMeter) {

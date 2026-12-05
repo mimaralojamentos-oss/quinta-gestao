@@ -118,7 +118,8 @@ export default function ExpenseModal({ expense, duplicateFrom, onClose, onSaved 
         const res = await fetch('/api/process-document', { method: 'POST', body: formData })
         const data = await res.json()
         const doc = data.document ?? data.existing
-        if (doc) {
+        if (data.ocrFalhou) setError(`Leitura automática da fatura falhou: ${data.ocrAviso}. Preenche os campos à mão.`)
+        if (doc && !data.ocrFalhou) {
           setForm(f => ({
             ...f,
             description: doc.items_summary ?? doc.supplier_name ?? f.description,

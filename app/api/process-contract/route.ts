@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { requireRole } from '@/lib/require-role'
 import { checkFileSize } from '@/lib/fileUpload'
+import { AI_MODEL, textoDaResposta } from '@/lib/aiModel'
 
 export async function POST(request: Request) {
   const auth = await requireRole(['admin', 'coadmin'])
@@ -21,8 +22,8 @@ export async function POST(request: Request) {
     const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! })
 
     const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-5',
-      max_tokens: 1000,
+      model: AI_MODEL,
+      max_tokens: 2000,
       messages: [{
         role: 'user',
         content: [
@@ -50,7 +51,7 @@ Se não encontrares um campo, coloca null.
       }]
     })
 
-    const text = response.content[0].type === 'text' ? response.content[0].text : ''
+    const text = textoDaResposta(response)
     const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
     const extracted = JSON.parse(clean)
 
